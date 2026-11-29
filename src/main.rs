@@ -54,7 +54,10 @@ async fn main() -> eyre::Result<()> {
     // rustls needs a crypto backend chosen once per process.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    dotenvy::dotenv().ok();
     let cli = Cli::parse();
+
+    println!("Using RPC endpoint: {}", cli.rpc);
     match cli.cmd {
         Cmd::Info => rpc::info(&cli.rpc).await,
         Cmd::Blocks { swaps } => rpc::follow(&cli.rpc, swaps).await,
