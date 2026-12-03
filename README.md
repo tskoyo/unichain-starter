@@ -8,6 +8,7 @@ Needs Rust 1.88+ (edition 2024). Install from https://rustup.rs if needed.
 
 ```bash
 cargo run -- info                 # is the connection working?
+cargo run -- sync                 # store the latest block in SQLite (UNICHAIN_DB, default unichain.db)
 cargo run -- blocks               # follow sealed blocks (~1 per second)
 cargo run -- blocks --swaps       # ...and decode Uniswap v2/v3/v4 swaps in each block
 cargo run -- flashblocks          # follow the ~200 ms Flashblocks stream
