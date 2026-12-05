@@ -4,16 +4,80 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use alloy::consensus::Transaction as _;
 use alloy::eips::BlockNumberOrTag;
+use alloy::network::TransactionResponse as _;
 use alloy::providers::{Provider, ProviderBuilder};
+use alloy::rpc::client::RpcClient;
 use alloy::rpc::types::Filter;
+use alloy::transports::layers::RetryBackoffLayer;
 use eyre::{Result, WrapErr};
 
+use crate::db::{BlockRow, Db, TxRow};
 use crate::events::{self, decode_swap};
+
+/// Retries on rate limits / transient errors with exponential backoff.
+const MAX_RETRIES: u32 = 10;
+const INITIAL_BACKOFF_MS: u64 = 400;
+/// Throttle budget in compute units per second (alloy's convention).
+const COMPUTE_UNITS_PER_SEC: u64 = 330;
 
 fn connect(rpc_url: &str) -> Result<impl Provider> {
     let url = rpc_url.parse().wrap_err("invalid RPC URL")?;
-    Ok(ProviderBuilder::new().connect_http(url))
+    let client = RpcClient::builder()
+        .layer(RetryBackoffLayer::new(
+            MAX_RETRIES,
+            INITIAL_BACKOFF_MS,
+            COMPUTE_UNITS_PER_SEC,
+        ))
+        .http(url);
+    Ok(ProviderBuilder::new().connect_client(client))
+}
+
+/// `sync`: read the latest block (with transactions) and store it in SQLite.
+pub async fn sync_latest(rpc_url: &str, db_path: &str) -> Result<()> {
+    let p = connect(rpc_url)?;
+    let mut db = Db::open(db_path)?;
+
+    let block = p
+        .get_block_by_number(BlockNumberOrTag::Latest)
+        .full()
+        .await?
+        .ok_or_else(|| eyre::eyre!("latest block not found"))?;
+
+    let row = BlockRow {
+        number: block.number() as i64,
+        hash: block.header.hash.to_string(),
+        parent_hash: block.header.parent_hash.to_string(),
+        timestamp: block.header.timestamp as i64,
+        gas_used: block.header.gas_used as i64,
+        gas_limit: block.header.gas_limit as i64,
+        base_fee: block.header.base_fee_per_gas.map(|f| f as i64),
+    };
+    let txs: Vec<TxRow> = block
+        .transactions
+        .txns()
+        .enumerate()
+        .map(|(i, t)| TxRow {
+            hash: t.tx_hash().to_string(),
+            index: i as i64,
+            from: t.from().to_string(),
+            to: t.to().map(|a| a.to_string()),
+            value: t.value().to_string(),
+            gas_limit: t.gas_limit() as i64,
+            nonce: t.nonce() as i64,
+        })
+        .collect();
+
+    db.insert_block(&row, &txs)?;
+    tracing::info!(
+        block = row.number,
+        txs = txs.len(),
+        db_latest = ?db.latest_block_number()?,
+        db = db_path,
+        "stored block"
+    );
+    Ok(())
 }
 
 /// `info`: one-shot check that the connection works.
